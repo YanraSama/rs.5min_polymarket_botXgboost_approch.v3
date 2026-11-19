@@ -6,7 +6,7 @@ from tqdm import tqdm
 from multiprocessing import Pool, cpu_count
 import numba
 
-def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
+def optimisation(time, CSV_OPTI, BACKTEST_FILE, SEUIL):
 
     print("Chargement des données...")
     df = pd.read_csv(BACKTEST_FILE, sep=";", encoding="utf-8-sig")
@@ -27,6 +27,8 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
     bid          = df["bid"].values.astype(np.float32)
     restant      = df["restant"].values.astype(np.float32)
     side         = df["side"].values.astype(np.float32)
+    stake_var    = df["stake_var"].values.astype(np.float32)
+
     imbalance    = df["imbalance"].values.astype(np.float32)
     # pred_PM      = df["pred_PM"].values.astype(np.float32)
     # pred_DD      = df["pred_DD"].values.astype(np.float32)
@@ -46,20 +48,20 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
 
     param_grid = {
         'LIMIT_TIME_MIN': [5, 30, 60],
-        'LIMIT_TIME_MAX': [90, 120, 210, 300],
+        'LIMIT_TIME_MAX': [int(time/4), int(time/3), int(time/2), time],
         'PROBA':          [SEUIL],
         'MIN_ASK':        [0.32],
-        'MAX_ASK':        [0.75, 0.85],
-        'TR_DROP':        [0.1, 0.20, 0.40],
-        'LIMIT_DROP':     [0.1, 0.20, 0.40],
-        'TRAILING_SL':    [-0.1, 0.05, 0.10, 0.20],
+        'MAX_ASK':        [0.82],
+        'TR_DROP':        [0.20, 0.40],
+        'LIMIT_DROP':     [0.20, 0.40],
+        'TRAILING_SL':    [0.10, 0.20],
         'RR':             [1.25],
-        'IMBA':           [0.00, 0.05, 0.10],
-        'STOP_LOSS':      [-0.3, -0.5, -0.75]
+        'IMBA':           [0.00, 0.10],
+        'STOP_LOSS':      [-0.35, -0.50, -1]
     }
 
     @numba.njit(cache=False)
-    def _backtest_core(ask, bid, restant, side, imbalance,
+    def _backtest_core(ask, bid, restant, side, stake_var, imbalance,
                        # pred_PM, pred_DD, 
                        entry_signal, candle_ids,
                        LIMIT_TIME_MIN, LIMIT_TIME_MAX, PROBA,
@@ -95,17 +97,21 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
             rest_i   = restant[i]
             imb_i    = imbalance[i]
             side_i   = side[i]
-
+            stake_var_i   = stake_var[i]
             # Risk reward
             # rr_i = abs(pm / dd) if pm > 0 and dd != 0 else 0.0
 
+            ev = proba_i * (1-ep) - (1-proba_i) * ep
+            condition_stake_var = (side[i] == 1 and stake_var_i > 0) or (side[i] == 0 and stake_var_i < 0)
             # ── Filtre d'entrée ──
             if not (rest_i > LIMIT_TIME_MIN
                     and rest_i < LIMIT_TIME_MAX
                     and ep     > MIN_ASK
                     and ep     < MAX_ASK
                     and proba_i > PROBA
-                    and imb_i > IMBA):
+                    and imb_i > IMBA
+                    and ev > 0
+                    and condition_stake_var):
                 i += 1
                 continue
 
@@ -168,7 +174,7 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
                 profit = current_price * (1.0 / ep) - 1.0
 
                 # Condition de clôture
-                if STOP_LOSS > profit or drop_proba > LIMIT_DROP or current_price > 0.98 or (trailing_sl  > 0 and trailing_sl > current_price) or (restant[j]   < 30 and current_price > ep):
+                if STOP_LOSS > profit or drop_proba > LIMIT_DROP or current_price > 0.98 or (trailing_sl  > 0 and trailing_sl > current_price) or (restant[j]   < 5 and current_price > ep):
 
                     benefice_total += profit
                     nbr_ligne      += 1
@@ -219,7 +225,7 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
         """Wrapper Python autour du cœur Numba"""
 
         nbr_ligne, benefice_total, profit_moyen, perte_max, wr, enf_max = _backtest_core(
-            ask, bid, restant, side, imbalance,
+            ask, bid, restant, side, stake_var, imbalance,
             # pred_PM, pred_DD,
             entry_signal, candle_ids,
             float(params['LIMIT_TIME_MIN']),
@@ -259,7 +265,7 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
     # ── Pré-compilation Numba (première exécution) ──
     print("Compilation Numba (première fois seulement)...")
     _backtest_core(
-        ask[:100], bid[:100], restant[:100], side[:100], imbalance[:100],
+        ask[:100], bid[:100], restant[:100], side[:100], stake_var[:100], imbalance[:100],
         # pred_PM[:100], pred_DD[:100], 
         entry_signal[:100], candle_ids[:100],
         30.0, 120.0, 0.65, 0.32, 0.82, 0.0, 0.0, 0.10, 0.5, 0.1, -0.30
@@ -330,4 +336,4 @@ def optimisation(CSV_OPTI, BACKTEST_FILE, SEUIL):
     # print ("les features d'entrée : ", index_features, "    ", benef[index_features], " ", time_max[index_features], "  ", time_min[index_features], "  ", max_ask[index_features], "   ", min_ask[index_features], "   ", proba[index_features], "   ", tr_sl[index_features], "   ", tr_drop[index_features], "   ", tr_limit_drop[index_features])
     
 
-#optimisation("opti_results.csv", "forward_test.csv", 0.7)
+optimisation(300, "opti_results.csv", "forward_testbtc-updown-5m.csv", 0.7)
